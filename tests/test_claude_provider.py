@@ -1,4 +1,4 @@
-"""The Claude subscription switch and its guardrails (CLAUDE.md section 3). Needs no Docker and no network.
+"""The Claude subscription switch and its guardrails. Needs no Docker and no network.
 
 The init block runs for real in bash, cut out of hermes-init.sh, with a fake claude command. Everything
 that needs the image or a Supervisor is in tests/harness/claude_smoke.py and tests/testbed/claude_check.py.
@@ -502,7 +502,8 @@ class Documentation(unittest.TestCase):
         "login command": "`claude auth login`",
         "logout command": "`claude auth logout`",
         "the wizard's skip": "Skip setup",
-        "the provider's name": "Claude Subscription DirectSDK (Experimental)",
+        "the provider's name in hermes model": "Claude Subscription DirectSDK, experimental",
+        "the provider's name in the webui": "Claude Code (subscription)",
         "shared limits": "shared with claude.ai",
         "the windows": "5-hour",
         "usage credits": "usage credits",

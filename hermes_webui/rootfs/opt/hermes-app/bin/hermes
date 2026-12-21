@@ -6,7 +6,7 @@
 # --model): an exact name wins, a prefix that also fits a flag without a value takes none (that flag,
 # or argparse refuses the ambiguity), and any other prefix of a value flag takes a value.
 # Keep both lists in step with the agent at each re-pin; tests/test_runtime_files.py checks them.
-VALUE_FLAGS="--profile --oneshot --model --provider --reasoning --toolsets --resume --skills --usage-file --in --continue"
+VALUE_FLAGS="--profile --oneshot --model --provider --reasoning --toolsets --resume --skills --usage-file --cpu-profile --in --continue"
 PLAIN_FLAGS="--help --version --no-restore-cwd --worktree --accept-hooks --yolo --pass-session-id --checkpoints --ignore-user-config --ignore-rules --safe-mode --tui --native --tui-native --cli --dev"
 takes_value() {
   for flag in $VALUE_FLAGS; do [ "$1" = "$flag" ] && return 0; done

@@ -10,8 +10,8 @@ readonly RUN_DIR=/run/hermes-app
 # HASS_URL and HASS_TOKEN, chosen by hermes-init, as for the webui. They never reach .env.
 # shellcheck disable=SC1091
 source "$RUN_DIR/ha-access.env"
-# Scripts run by cron jobs read SUPERVISOR_TOKEN to call http://supervisor/core/api (decision 12 in
-# docs/architecture.md); Hermes strips HASS_TOKEN from them. The old name of the same token goes.
+# Scripts run by cron jobs read SUPERVISOR_TOKEN to call http://supervisor/core/api, as in the add-on
+# this app is forked from; Hermes strips HASS_TOKEN from them. The old name of the same token goes.
 unset HASSIO_TOKEN
 # The base image's own s6 slot sets these two. Without them the gateway tries to register a slot of its
 # own under /run/service, which uid 10000 can't write.
@@ -45,5 +45,11 @@ exec s6-setuidgid hermes /bin/sh -c '
     while [ ! -e config.yaml ]; do sleep 3; done
     sleep 2
   fi
+  # Hermes reloads .env before /etc/hermes/.env, so the adapters may read a host from .env in between.
+  # hermes-init set those names back; this catches edits made since, before each run of the gateway.
+  # A failure only reports; the gateway still runs. At log level error only the warnings are left out.
+  out="$(/opt/hermes/.venv/bin/python -I /opt/hermes-app/lib/env_sync.py pin --env /config/hermes/.env 2>&1)"
+  if [ "$1" = error ]; then out="$(printf "%s\n" "$out" | grep -v "^WARNING:")"; fi
+  [ -z "$out" ] || printf "%s\n" "$out" | sed "s/^/[hermes-gateway] /"
   exec /opt/hermes/.venv/bin/hermes gateway run --replace
 ' sh "$level"

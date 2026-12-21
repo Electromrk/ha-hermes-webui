@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Runs the three linters of CLAUDE.md section 6 through pinned images, because none is installed
+# Runs the three linters (shellcheck, hadolint, yamllint) through pinned images, because none is installed
 # locally. Exit code 0 only if all of them pass. Needs Docker; the first run pulls the images.
 
 set -euo pipefail

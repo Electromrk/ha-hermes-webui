@@ -29,7 +29,10 @@ from smoke import FAKE_PROVIDER_KEY, Results  # noqa: E402
 from webui_client import ANSI, Client, Terminal, answer_text, run_chat  # noqa: E402
 
 PROVIDER = "claude-subscription-directsdk-experimental"
-PROVIDER_LABEL = "Claude Subscription DirectSDK (Experimental)"
+# As hermes model lists it. The webui's model picker calls it "Claude Code (subscription)".
+PROVIDER_LABEL = "Claude Subscription DirectSDK, experimental"
+# Anthropic's own sign-in page. Claude Code 2.1.332 shows a shorter address on claude.ai than 2.1.325 did.
+SIGN_IN = re.compile(r"https://claude\.(?:com/cai|ai)/oauth/authorize\?")
 PLUGIN_DIR = "/opt/hermes-plugins/claude-subscription-directsdk"
 LINK = "/config/hermes/plugins/claude-subscription-directsdk"
 SWITCH_ON = {"claude_subscription": True, "enable_terminal": True}
@@ -192,14 +195,14 @@ class ClaudeSmoke:
             time.sleep(0.2)
             seen += ANSI.sub("", "".join(terminal.buffer))
             terminal.buffer.clear()
-            if "Claude Subscription" in seen:
+            if PROVIDER_LABEL in seen:
                 break
         self.check("hermes model: lists the provider", PROVIDER_LABEL in seen)
         self.user.request("POST", "api/terminal/input", {"session_id": terminal.session_id, "data": "\r"})
         time.sleep(8)
         seen = ANSI.sub("", "".join(terminal.buffer)).replace("\r", "")
         terminal.buffer.clear()
-        self.check("hermes model: logged out, it starts the official login", "auth login" in seen and "claude.com/cai/oauth/authorize" in seen, "URL not shown here")
+        self.check("hermes model: logged out, it starts the official login", "auth login" in seen and SIGN_IN.search(seen) is not None, "URL not shown here")
         self.user.request("POST", "api/terminal/input", {"session_id": terminal.session_id, "data": "\x03"})
         time.sleep(2)
         terminal.buffer.clear()
@@ -454,7 +457,7 @@ print(ordered[start])
 
 
     def card_checks(self, run):
-        """CLAUDE.md §3 rule 4: the "Login with Claude Code" card must stay pending with a valid login on disk,
+        """The "Login with Claude Code" card must stay pending with a valid login on disk,
         even when the user's config.yaml asks for adoption, and must not clear the Anthropic key from .env."""
         run(f"printf '\\nANTHROPIC_API_KEY={CARD_KEY}\\n' >> /config/hermes/.env; "
             "printf 'auth:\\n  adopt_external_logins: true\\n' >> /config/hermes/config.yaml")

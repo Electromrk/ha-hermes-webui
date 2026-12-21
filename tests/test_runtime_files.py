@@ -324,8 +324,10 @@ class ManagedConfig(unittest.TestCase):
         platforms = managed["platforms"]
         self.assertIs(platforms["homeassistant"]["gateway_restart_notification"], False)
         self.assertNotIn("enabled", platforms["homeassistant"], "the HA platform stays on (decision 13)")
-        # Each of these opens an inbound listener, several of them on every interface.
-        for name in ("webhook", "api_server", "msgraph_webhook", "line", "whatsapp_cloud", "wecom_callback", "teams"):
+        # Each of these opens an inbound listener, several of them on every interface. Only this layer holds
+        # against the running gateway's platform reconcile, which copies .env edits without /etc/hermes/.env.
+        for name in ("webhook", "api_server", "msgraph_webhook", "line", "whatsapp_cloud", "wecom_callback", "teams",
+                     "a2a", "bluebubbles", "sms"):
             with self.subTest(platform=name):
                 self.assertEqual(platforms[name], {"enabled": False})
         # Raft's host can only be widened in config.yaml, so it is pinned there; its listener is local by design.
@@ -341,6 +343,7 @@ class ManagedConfig(unittest.TestCase):
                 values[name] = value
         self.assertEqual(values, {
             "WEBHOOK_ENABLED": "false", "MSGRAPH_WEBHOOK_ENABLED": "false", "API_SERVER_KEY": "off", "TELEGRAM_WEBHOOK_URL": "",
+            "TELEGRAM_WEBHOOK_HOST": "127.0.0.1",
             "LINE_HOST": "127.0.0.1", "WHATSAPP_CLOUD_WEBHOOK_HOST": "127.0.0.1", "WECOM_CALLBACK_HOST": "127.0.0.1",
             # Environment beats config.yaml for these (gateway/platforms/_shared.py extra_or_secret, A2A and SMS
             # read only the environment), so a wildcard can't come from either file. Teams is off in the config.

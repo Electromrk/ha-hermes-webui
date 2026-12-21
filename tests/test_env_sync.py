@@ -1,6 +1,7 @@
 """env_sync.py, as hermes-init calls it: validation, reserved names, and in-place updates of .env."""
 
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -18,8 +19,8 @@ SPEC = importlib.util.spec_from_file_location("env_sync", SCRIPT)
 env_sync = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(env_sync)
 
-# CLAUDE.md section 2.6. Wildcards are listed with a sample name.
-RESERVED_IN_CLAUDE_MD = [
+# The names the app reserves. Wildcards are listed with a sample name.
+RESERVED_NAMES = [
     "HASS_TOKEN", "HASS_URL", "SUPERVISOR_TOKEN", "HASSIO_TOKEN", "HERMES_HOME", "HERMES_WEBUI_PASSWORD",
     "HERMES_WEBUI_ANYTHING", "HERMES_WRITE_SAFE_ROOT", "HERMES_RUNTIME_DIR", "HERMES_BUNDLED_PLUGINS",
     "HERMES_DISABLE_LAZY_INSTALLS", "HERMES_MANAGED", "HERMES_MANAGED_DIR", "HERMES_PYTHON", "HERMES_DASHBOARD",
@@ -29,7 +30,7 @@ RESERVED_IN_CLAUDE_MD = [
 ]
 SECRET = "fake-value-must-not-appear-in-any-output"
 MANAGED_ENV = ROOT / "hermes_webui" / "rootfs" / "etc" / "hermes" / ".env"
-# The gateway's names (docs/architecture.md section 15), with a sample for each prefix.
+# The gateway's names, with a sample for each prefix.
 RESERVED_FOR_THE_GATEWAY = [
     "HERMES_S6_SUPERVISED_CHILD", "HERMES_SUPERVISED_CHILD", "HERMES_GATEWAY_LOCK_DIR", "HERMES_GATEWAY_EXTERNAL_SUPERVISOR",
     "HERMES_ALLOW_ROOT_GATEWAY", "GATEWAY_MULTIPLEX_PROFILES", "GATEWAY_RELAY_URL", "GATEWAY_RELAY_SECRET",
@@ -41,7 +42,7 @@ RESERVED_FOR_THE_GATEWAY = [
 
 class ReservedNames(unittest.TestCase):
     def test_everything_claude_md_lists(self):
-        for name in RESERVED_IN_CLAUDE_MD:
+        for name in RESERVED_NAMES:
             with self.subTest(name=name):
                 self.assertTrue(env_sync.is_reserved(name))
 
@@ -58,7 +59,7 @@ class ReservedNames(unittest.TestCase):
 
     def test_every_name_the_managed_env_pins_is_reserved(self):
         # Otherwise the option would take a name and the managed layer would silently overrule it.
-        names = env_sync.managed_env_names(MANAGED_ENV)
+        names = env_sync.managed_env_values(MANAGED_ENV)
         self.assertGreaterEqual(len(names), 7)
         for name in names:
             with self.subTest(name=name):
@@ -89,7 +90,7 @@ class Validation(unittest.TestCase):
                     self.assertNotIn(name, errors[0])
 
     def test_reserved_names_are_refused_by_name(self):
-        for name in RESERVED_IN_CLAUDE_MD:
+        for name in RESERVED_NAMES:
             with self.subTest(name=name):
                 errors = self.errors({"name": name, "value": SECRET})
                 self.assertEqual(len(errors), 1)
@@ -135,9 +136,74 @@ class Merge(unittest.TestCase):
     def test_line_endings_are_kept(self):
         self.assertEqual(env_sync.merge("A=1\r\nB=2\r\n", {"A": "x"}, set()), "A=x\r\nB=2\r\n")
 
+    def test_a_name_in_single_quotes_counts(self):
+        # python-dotenv reads 'A'=1 as A.
+        self.assertEqual(env_sync.merge("'A'=1\n", {"A": "x"}, set()), "A=x\n")
+
     def test_nothing_changes_when_nothing_is_wanted(self):
         text = "# c\nA=1\n\nB=2\n"
         self.assertEqual(env_sync.merge(text, {}, set()), text)
+
+
+NOTE = env_sync.PINNED_NOTE
+PINNED = {"A2A_HOST": "127.0.0.1", "TELEGRAM_WEBHOOK_URL": ""}
+
+
+class Pin(unittest.TestCase):
+    def test_another_value_becomes_a_comment_and_the_apps_line_follows(self):
+        text, changed = env_sync.pin("FIRST=1\nA2A_HOST=0.0.0.0\nLAST=2\n", PINNED)
+        self.assertEqual(text, f"FIRST=1\n{NOTE}A2A_HOST=0.0.0.0\nA2A_HOST=127.0.0.1\nLAST=2\n")
+        self.assertEqual(changed, ["A2A_HOST"])
+
+    def test_every_form_the_agent_reads_is_caught(self):
+        for line in ("export A2A_HOST=0.0.0.0", "  A2A_HOST = 0.0.0.0", 'A2A_HOST="0.0.0.0"', "'A2A_HOST'=0.0.0.0",
+                     "A2A_HOST=127.0.0.1 # comment", 'A2A_HOST="127.0.0.1"', "A2A_HOST=", "A2A_HOST=::"):
+            with self.subTest(line=line):
+                text, changed = env_sync.pin(line + "\n", PINNED)
+                self.assertEqual(text, f"{NOTE}{line}\nA2A_HOST=127.0.0.1\n")
+                self.assertEqual(changed, ["A2A_HOST"])
+
+    def test_the_apps_own_line_stays_and_a_second_run_changes_nothing(self):
+        once, _changed = env_sync.pin("A2A_HOST=0.0.0.0\nTELEGRAM_WEBHOOK_URL=https://x\n", PINNED)
+        twice, changed = env_sync.pin(once, PINNED)
+        self.assertEqual(twice, once)
+        self.assertEqual(changed, [])
+        self.assertEqual(env_sync.env_values(once), PINNED)
+
+    def test_every_assignment_is_caught_and_the_name_reported_once(self):
+        text, changed = env_sync.pin("A2A_HOST=0.0.0.0\nX=1\nA2A_HOST=::\n", PINNED)
+        self.assertEqual(text.count("\nA2A_HOST=127.0.0.1\n"), 2)
+        self.assertEqual(changed, ["A2A_HOST"])
+        self.assertEqual(env_sync.env_values(text)["A2A_HOST"], "127.0.0.1")
+
+    def test_line_endings_and_a_missing_final_newline(self):
+        self.assertEqual(env_sync.pin("A2A_HOST=x\r\nB=1\r\n", PINNED)[0], f"{NOTE}A2A_HOST=x\r\nA2A_HOST=127.0.0.1\r\nB=1\r\n")
+        self.assertEqual(env_sync.pin("B=1\nA2A_HOST=x", PINNED)[0], f"B=1\n{NOTE}A2A_HOST=x\nA2A_HOST=127.0.0.1\n")
+
+    def test_lines_end_where_the_agents_parser_ends_them(self):
+        self.assertEqual(env_sync.lines("A=1\x0cB=2\r\nC=3\rD=4"), ["A=1\x0cB=2\r\n", "C=3\r", "D=4"])
+        self.assertEqual(env_sync.lines(""), [])
+
+    def test_whitespace_python_dotenv_skips_before_the_equals_sign(self):
+        # str.splitlines() would break at each of these, and python-dotenv reads them as whitespace.
+        for space in ("\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            with self.subTest(space=repr(space)):
+                text, changed = env_sync.pin(f"A2A_HOST{space}=0.0.0.0\n", PINNED)
+                self.assertEqual(changed, ["A2A_HOST"])
+                self.assertEqual(env_sync.env_values(text)["A2A_HOST"], "127.0.0.1")
+
+    def test_comments_and_other_names_are_not_touched(self):
+        text = "# A2A_HOST=0.0.0.0\nA2A_HOSTNAME=x\nMY_A2A_HOST=0.0.0.0\n"
+        self.assertEqual(env_sync.pin(text, PINNED), (text, []))
+        self.assertEqual(env_sync.pin("A2A_HOST=0.0.0.0\n", {}), ("A2A_HOST=0.0.0.0\n", []))
+
+    def test_every_name_of_the_real_managed_env(self):
+        managed = env_sync.managed_env_values(MANAGED_ENV)
+        self.assertIn("A2A_HOST", managed)
+        self.assertEqual(managed["TELEGRAM_WEBHOOK_URL"], "")
+        text, changed = env_sync.pin("".join(f"{name}={SECRET}\n" for name in managed), managed)
+        self.assertEqual(sorted(changed), sorted(managed))
+        self.assertEqual(env_sync.env_values(text), managed)
 
 
 class Formatting(unittest.TestCase):
@@ -169,21 +235,50 @@ class Apply(unittest.TestCase):
             status = env_sync.main(["apply", "--options", str(self.options), "--env", str(self.env), "--marker", str(self.marker), *extra])
         return status, output.getvalue()
 
-    def test_a_name_the_managed_layer_pins_is_named_as_without_effect(self):
+    def test_a_name_the_managed_layer_pins_is_set_back_by_name(self):
         self.env.write_text(f"WEBHOOK_ENABLED={SECRET}\nHASS_TOKEN={SECRET}\n", encoding="utf-8")
         _status, output = self.apply([], managed=MANAGED_ENV)
-        self.assertIn("reserved name WEBHOOK_ENABLED, which has no effect", output)
+        self.assertIn("reserved name WEBHOOK_ENABLED, which this app keeps at its own value", output)
         self.assertIn("reserved name HASS_TOKEN, which overrides this app's value", output)
         self.assertNotIn(SECRET, output)
+        self.assertEqual(self.env.read_text(encoding="utf-8"),
+                         f"{NOTE}WEBHOOK_ENABLED={SECRET}\nWEBHOOK_ENABLED=false\nHASS_TOKEN={SECRET}\n")
+        # The app's own line is left alone from then on, without a warning.
+        before = self.env.stat().st_ino
+        _status, output = self.apply([], managed=MANAGED_ENV)
+        self.assertNotIn("WEBHOOK_ENABLED", output)
+        self.assertEqual(self.env.stat().st_ino, before)
+
+    def test_option_entries_and_pinned_names_in_one_run(self):
+        self.env.write_text("A2A_HOST=0.0.0.0\nHAND=1\n", encoding="utf-8")
+        status, output = self.apply([{"name": "KEY_A", "value": "1"}], managed=MANAGED_ENV)
+        self.assertEqual(status, 0)
+        self.assertEqual(self.env.read_text(encoding="utf-8"), f"{NOTE}A2A_HOST=0.0.0.0\nA2A_HOST=127.0.0.1\nHAND=1\nKEY_A=1\n")
+        self.assertEqual(output.count("A2A_HOST"), 1)
+
+    def test_nuls_and_utf16_without_a_bom_are_read_as_the_agent_reads_them(self):
+        # The agent strips NULs before it parses, so both of these set A2A_HOST for it.
+        for raw in (b"A2A_\x00HOST=0.0.0.0\n", "A2A_HOST=0.0.0.0\n".encode("utf-16-le")):
+            with self.subTest(raw=raw[:12]):
+                self.env.write_bytes(raw)
+                _status, output = self.apply([], managed=MANAGED_ENV)
+                self.assertIn("reserved name A2A_HOST, which this app keeps", output)
+                self.assertEqual(env_sync.env_values(self.env.read_text(encoding="utf-8"))["A2A_HOST"], "127.0.0.1")
+
+    def test_an_unreadable_managed_env_pins_nothing(self):
+        self.env.write_text("A2A_HOST=0.0.0.0\n", encoding="utf-8")
+        _status, output = self.apply([])
+        self.assertEqual(self.env.read_text(encoding="utf-8"), "A2A_HOST=0.0.0.0\n")
+        self.assertIn("reserved name A2A_HOST, which overrides this app's value", output)
 
     def test_a_listener_setting_is_named_as_without_effect(self):
-        names = ("WEBHOOK_PORT", "API_SERVER_HOST", "TELEGRAM_WEBHOOK_HOST", "MSGRAPH_WEBHOOK_PORT")
+        names = ("WEBHOOK_PORT", "API_SERVER_HOST", "TELEGRAM_WEBHOOK_PORT", "MSGRAPH_WEBHOOK_PORT")
         self.env.write_text("".join(f"{name}={SECRET}\n" for name in names) + f"A2A_HOST={SECRET}\n", encoding="utf-8")
         _status, output = self.apply([], managed=MANAGED_ENV)
         for name in names:
             with self.subTest(name=name):
                 self.assertIn(f"reserved name {name}, which has no effect: this app keeps that listener off", output)
-        self.assertIn("reserved name A2A_HOST, which has no effect: this app's own value wins", output)
+        self.assertIn("reserved name A2A_HOST, which this app keeps at its own value", output)
         self.assertNotIn("overrides this app's value", output)
         self.assertNotIn(SECRET, output)
 
@@ -310,6 +405,80 @@ class Apply(unittest.TestCase):
         os.chmod(self.env, 0o644)
         self.apply([])
         self.assertEqual(stat.S_IMODE(self.env.stat().st_mode), 0o600)
+
+
+class PinCommand(unittest.TestCase):
+    """What the gateway's run script calls as the hermes user before each gateway start."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.env = self.root / ".env"
+        self.lock = self.root / ".env.lock"
+
+    def pin(self, managed=MANAGED_ENV):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = env_sync.main(["pin", "--env", str(self.env), "--managed-env", str(managed)])
+        return status, output.getvalue()
+
+    def test_sets_back_by_name_only_and_keeps_the_mode(self):
+        self.env.write_text(f"A2A_BEARER_TOKEN={SECRET}\nSMS_WEBHOOK_HOST=0.0.0.0\n", encoding="utf-8")
+        os.chmod(self.env, 0o600)
+        status, output = self.pin()
+        self.assertEqual(status, 0)
+        self.assertIn("reserved name SMS_WEBHOOK_HOST, which this app keeps at its own value", output)
+        self.assertNotIn(SECRET, output)
+        self.assertNotIn("0.0.0.0", output)
+        self.assertEqual(env_sync.env_values(self.env.read_text(encoding="utf-8")),
+                         {"A2A_BEARER_TOKEN": SECRET, "SMS_WEBHOOK_HOST": "127.0.0.1"})
+        self.assertEqual(stat.S_IMODE(self.env.stat().st_mode), 0o600)
+
+    def test_nothing_to_do_leaves_the_file_and_says_nothing(self):
+        self.env.write_text("A=1\nA2A_HOST=127.0.0.1\n", encoding="utf-8")
+        before = self.env.stat().st_ino
+        self.assertEqual(self.pin(), (0, ""))
+        self.assertEqual(self.env.stat().st_ino, before)
+        self.env.unlink()
+        self.assertEqual(self.pin(), (0, ""))
+        self.assertFalse(self.env.exists())
+
+    def test_waits_for_the_agents_lock_and_gives_up_with_a_warning(self):
+        self.env.write_text("A2A_HOST=0.0.0.0\n", encoding="utf-8")
+        with open(self.lock, "a+", encoding="utf-8") as held:
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            original = env_sync.LOCK_SECONDS
+            env_sync.LOCK_SECONDS = 0.2
+            try:
+                status, output = self.pin()
+            finally:
+                env_sync.LOCK_SECONDS = original
+        self.assertEqual(status, 0)
+        self.assertIn("kept .env locked", output)
+        self.assertEqual(self.env.read_text(encoding="utf-8"), "A2A_HOST=0.0.0.0\n")
+        status, output = self.pin()
+        self.assertIn("reserved name A2A_HOST", output)
+
+    def test_links_are_never_followed(self):
+        target = self.root / "elsewhere"
+        target.write_text("A2A_HOST=0.0.0.0\n", encoding="utf-8")
+        self.env.symlink_to(target)
+        self.assertEqual(self.pin(), (0, ""))
+        self.assertEqual(target.read_text(encoding="utf-8"), "A2A_HOST=0.0.0.0\n")
+        self.env.unlink()
+        self.env.write_text("A2A_HOST=0.0.0.0\n", encoding="utf-8")
+        self.lock.unlink()
+        self.lock.symlink_to(target)
+        status, output = self.pin()
+        self.assertEqual(status, 1)
+        self.assertIn("ERROR: env_sync pin failed", output)
+        self.assertEqual(target.read_text(encoding="utf-8"), "A2A_HOST=0.0.0.0\n")
+
+    def test_an_unreadable_managed_env_does_nothing(self):
+        self.env.write_text("A2A_HOST=0.0.0.0\n", encoding="utf-8")
+        self.assertEqual(self.pin(managed=self.root / "missing"), (0, ""))
+        self.assertFalse(self.lock.exists())
 
 
 class CommandLine(unittest.TestCase):

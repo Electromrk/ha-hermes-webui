@@ -200,7 +200,7 @@ as_hermes env SETTINGS="$HOME_DIR/webui/settings.json" sh -eu -c '
   mv -f "$tmp" "$SETTINGS"
 '
 
-# ---- 7. Claude subscription provider (CLAUDE.md section 3). ----
+# ---- 7. Claude subscription provider (opt-in, see DOCS.md "Claude subscription"). ----
 # BEGIN claude-provider
 # Model-provider plugins load from plugins/ whenever they are there, so this symlink to the pinned
 # copy is the whole switch. The code stays in the image and is never copied to /config.
@@ -240,7 +240,7 @@ fi
 
 # ---- 8. Parts rendered from the options. ----
 
-# The agent reads this layer last and the user can't change it from within Hermes (CLAUDE.md 2.4).
+# The agent reads this layer last, and the user can't change it from within Hermes.
 sed -i "s/^  level: .*/  level: ${managed_level}/" "$MANAGED_CONFIG"
 printf 'error_log /dev/stderr %s;\n' "$nginx_level" >"$RUN_DIR/nginx-log.conf"
 # For the gateway's own run script, which logs one line while it waits for the setup wizard.

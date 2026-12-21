@@ -15,33 +15,32 @@
 # Official agent image: release tag and multi-arch index digest (the digest decides).
 # Source: https://hub.docker.com/r/nousresearch/hermes-agent/tags
 # Digest: docker buildx imagetools inspect nousresearch/hermes-agent:<tag>
-ARG HERMES_AGENT_TAG=v0.22.7
-ARG HERMES_AGENT_DIGEST=sha256:e6d81ae52ebf6a43efa529701405509f20054ba818f179ddd748bed4f8af584c
+ARG HERMES_AGENT_TAG=v0.23.6
+ARG HERMES_AGENT_DIGEST=sha256:0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b
 
 # hermes-webui: a stable tag (v*, never exp-v*) and the commit it points to (the commit decides).
 # Source: https://github.com/nesquena/hermes-webui/releases
-ARG HERMES_WEBUI_TAG=v0.52.544
-ARG HERMES_WEBUI_COMMIT=687d80333870c3797d6858738621fca13d1bf27a
+ARG HERMES_WEBUI_TAG=v0.52.786
+ARG HERMES_WEBUI_COMMIT=cc083f7f18e546c5c938a743400f7d8c1dd7e83d
 
-# Plugin homeassistant 2.0.1 (the manifest version did not change), at the Claude plugin's commit.
-# It is past the agent catalog's 4d492b1: ha_call_service takes an object for data, and blocked
-# domains are matched in full.
+# Plugin homeassistant 2.0.5, at the commit the agent's plugin catalog on its main branch names today
+# (the copy inside the v0.23.6 image still names 2.0.4).
 # Source: https://github.com/NousResearch/hermes-official-plugins/tree/main/homeassistant
-ARG HA_PLUGIN_COMMIT=6313fad5ddf2c060e7b16782f4860c0d5cdbfcac
+ARG HA_PLUGIN_COMMIT=a2cd37a61a887b9f82125be046bb7e096e349610
 
-# Plugin claude-subscription-directsdk 0.3.5, at the commit its marketplace page names.
+# Plugin claude-subscription-directsdk 0.5.2, at the commit its marketplace page names.
 # Source: https://github.com/NousResearch/hermes-official-plugins/tree/main/claude-subscription-directsdk
-ARG CLAUDE_PLUGIN_COMMIT=6313fad5ddf2c060e7b16782f4860c0d5cdbfcac
+ARG CLAUDE_PLUGIN_COMMIT=53b5b5b543e65c27c110bb985a7b36117d85274e
 
 # Claude Code CLI. The integrity hashes for every platform are in claude-code/package-lock.json.
 # Source: https://www.npmjs.com/package/@anthropic-ai/claude-code
 # A bump changes this line and, in claude-code/, runs
 #   npm install --package-lock-only --save-exact @anthropic-ai/claude-code@<version>
 # The build fails if this line and the lock file disagree.
-ARG CLAUDE_CODE_VERSION=2.1.325
+ARG CLAUDE_CODE_VERSION=2.1.332
 
 # App version for the labels, from hermes_webui/config.yaml.
-ARG BUILD_VERSION=0.1.1
+ARG BUILD_VERSION=0.2.0
 
 FROM nousresearch/hermes-agent:${HERMES_AGENT_TAG}@${HERMES_AGENT_DIGEST}
 
@@ -160,8 +159,10 @@ RUN set -eu; \
     rm -f /etc/cont-init.d/01-hermes-setup /etc/cont-init.d/015-supervise-perms \
       /etc/cont-init.d/02-reconcile-profiles \
       /etc/s6-overlay/s6-rc.d/user/contents.d/dashboard \
-      /etc/s6-overlay/s6-rc.d/user/contents.d/main-hermes; \
-    rm -rf /etc/s6-overlay/s6-rc.d/dashboard /etc/s6-overlay/s6-rc.d/main-hermes; \
+      /etc/s6-overlay/s6-rc.d/user/contents.d/main-hermes \
+      /etc/s6-overlay/s6-rc.d/user/contents.d/profile-gateways; \
+    rm -rf /etc/s6-overlay/s6-rc.d/dashboard /etc/s6-overlay/s6-rc.d/main-hermes \
+      /etc/s6-overlay/s6-rc.d/profile-gateways; \
     usermod -d /tmp/hermes-home hermes; \
     sed -i 's|^export HOME=/opt/data$|export HOME=/tmp/hermes-home|' /opt/hermes/bin/hermes; \
     grep -qx 'export HOME=/tmp/hermes-home' /opt/hermes/bin/hermes
@@ -174,7 +175,8 @@ COPY managed-config.yaml /etc/hermes/config.yaml
 # COPY carries the build folder's file modes into the image, even onto /etc and /opt. A copy over
 # Samba or a strict umask would lock the runtime user out, so every mode is set here, not inherited.
 # The agent prepends /opt/hermes/libexec to PATH at import, so the hermes there must be our wrapper
-# too. The last lines stop the build if anything we added brings repo or build leftovers along.
+# too. The last lines stop the build if a new base image starts services or init scripts of its own,
+# or if anything we added brings repo or build leftovers along.
 RUN set -eu; \
     find /tmp/app-rootfs -type d -exec chmod 00755 {} +; \
     find /tmp/app-rootfs -type f -exec chmod 0644 {} +; \
@@ -188,6 +190,12 @@ RUN set -eu; \
     mkdir -p /opt/hermes-app/empty-plugins; \
     test ! -e /config; \
     test ! -e /data; \
+    services="$(find /etc/s6-overlay/s6-rc.d/user/contents.d -type f ! -name hermes-gateway \
+      ! -name hermes-init ! -name hermes-webui ! -name nginx -print)"; \
+    test -z "${services}" || { echo "Unexpected services in the image: ${services}" >&2; exit 1; }; \
+    for dir in /etc/cont-init.d /etc/cont-finish.d /etc/services.d /etc/s6-overlay/s6-rc.d/user2/contents.d; do \
+      test -z "$(ls -A "${dir}" 2>/dev/null)" || { echo "Unexpected files in ${dir}" >&2; exit 1; }; \
+    done; \
     leftovers="$(find /opt/hermes-webui /opt/hermes-plugins /opt/hermes-app /opt/claude-code \
       /opt/hermes/plugins/platforms/homeassistant \( -name .git -o -name __pycache__ -o -name tests \) -print)"; \
     test -z "${leftovers}" || { echo "Leftovers in the image: ${leftovers}" >&2; exit 1; }

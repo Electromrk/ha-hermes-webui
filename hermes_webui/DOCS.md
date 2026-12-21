@@ -42,7 +42,8 @@ Good to know:
 - The values go into `.env` at every start. A name you remove from the option is removed from `.env` again. Keys you added to that file by hand stay.
 - Names must match `^[A-Z_][A-Z0-9_]*$`, and values must be a single line. Hermes expands `${NAME}` inside a value.
 - Names the app sets itself, such as `HASS_TOKEN`, `HERMES_HOME`, `HERMES_WEBUI_*`, `HERMES_GATEWAY_*`, `PATH` or `HOME`, are refused when you save the option. So are the settings for inbound listeners, such as `WEBHOOK_ENABLED`, `API_SERVER_*`, Telegram's `TELEGRAM_WEBHOOK_*` and listen addresses like `A2A_HOST` or `SMS_WEBHOOK_HOST`, because the app has no port for them (see [Messengers](#messengers)). The error quotes the rule with all of them and repeats the option values you entered, so please don't share a screenshot of it. The app checks again at every start. If such a name got in another way, for example from a restored backup, it stops with a message in its log until you remove the name.
-- If such a name is edited into `.env` by hand, it usually overrides the app's value, because Hermes loads that file with override. The app logs a warning at every start and leaves the file alone. Please remove the line. The listener settings are the exception: the app's own values win over `.env`, so those lines have no effect.
+- If such a name is edited into `.env` by hand, it usually overrides the app's value, because Hermes loads that file with override. The app logs a warning at every start and leaves the file alone. Please remove the line. Listen addresses and switches the app keeps fixed, such as `A2A_HOST` or `TELEGRAM_WEBHOOK_URL`, are the exception: the app turns such a line into a comment at every start and writes its own value after it. Other listener settings, such as `WEBHOOK_PORT`, have no effect and get a warning.
+- **A proxy** set here (`HTTP_PROXY`, `HTTPS_PROXY`) also carries the Home Assistant tools' requests, with the app's Home Assistant token in them, so the proxy sees that token. Add `NO_PROXY` with the value `supervisor,homeassistant,localhost,127.0.0.1`, so those requests go direct.
 
 **`log_level`** applies to the app's startup messages, nginx and Hermes' own files in `logs/`. It's set by the app, so `hermes config set logging.level` answers that the value is managed. The WebUI's request lines in the app log stay as they are.
 
@@ -54,6 +55,7 @@ Turn on `enable_terminal` and restart the app. Then, in a session in the WebUI, 
 - **Your browser needs internet access** for it, because the WebUI loads the terminal display from `cdn.jsdelivr.net`. Without that, the panel stays empty. The rest of the WebUI doesn't need it.
 - When the option is off, the terminal isn't reachable. `/terminal` then shows a message that tells you to turn it on.
 - **This switch controls your terminal only. The agent's own `terminal` tool is separate** and stays available to the agent, whatever this option says.
+- Don't start `hermes dashboard` or `hermes serve` here. The app doesn't use them, and the dashboard of this Hermes version has a known security flaw (GHSA-jhq9-2fj9-wjvq, see the changelog).
 
 ## Home Assistant access
 
@@ -75,7 +77,7 @@ MCP isn't part of this version.
 
 Hermes runs scheduled tasks (cron jobs) in its gateway, which the app runs all the time next to the WebUI. You can create a task by asking the agent in a chat, in the WebUI's **Tasks** panel, or with `hermes cron create` in the terminal. A task either asks the agent, or runs a script from `scripts/` in the app's folder without the agent (`--no-agent`).
 
-- **Tasks run once the setup is done.** Until the setup wizard has saved a provider, the gateway waits, and the log says `Cron jobs and messengers start once the setup wizard has saved a provider.` It doesn't start earlier, because the wizard can only save when there's no `config.yaml` yet.
+- **Tasks run once the setup is done.** Until the setup wizard has saved a provider, the gateway waits, and the log says `Cron jobs and messengers start once the setup wizard has saved a provider.` It doesn't start earlier, because the wizard can only save when there's no `config.yaml` yet. During that time the **Tasks** panel shows "Gateway not configured" and says that a gateway container or `hermes gateway` is needed. Ignore that: the app brings its own gateway, and once the wizard or `hermes model` has saved a provider, the banner is gone a few seconds later when you reload the panel.
 - **Missed runs are caught up once.** If the app was stopped when a task was due, for a backup, an update or a restart, a recurring task runs once at the next start. A one-time task that is more than 2 minutes late is skipped.
 - **A backup interrupts a running task.** A backup stops the app. The gateway gives a running task up to 30 seconds to finish, then it counts as failed.
 - **Keys and models:** each run reads `.env` and `config.yaml` again, so a new API key or model applies to the next run without a restart.
@@ -85,6 +87,17 @@ Hermes runs scheduled tasks (cron jobs) in its gateway, which the app runs all t
 Every run, its output and its error are in the **Tasks** panel and in `hermes cron list`. The WebUI also shows a short message when a task finishes, while it's open.
 
 The app sends a failure to Home Assistant as a persistent notification titled "Hermes Agent", once per incident, when the task's delivery leads there. An incident is one task failing with one error: if the task fails the same way again, no second notification follows (measured: one notification for two failed runs).
+
+**One notification at a time.** While the gateway is connected to Home Assistant, Hermes keeps a single notification titled "Hermes Agent": each new message, a task's output or a failure, replaces the one before. So a failure notice disappears when another task sends its output to Home Assistant soon after. The **Tasks** panel still shows the failure. To get a new notification for every message instead, as with app 0.1.x, add this to `config.yaml` and restart the app:
+
+```yaml
+platforms:
+  homeassistant:
+    extra:
+      notification_id: ""
+```
+
+The notifications then pile up until you dismiss them: a task that runs every 12 minutes leaves 120 a day.
 
 | Created | Delivery | Where output and failures go |
 |---|---|---|
@@ -102,7 +115,7 @@ None is set up. Hermes can talk to you through Telegram, Discord, Slack, Matrix,
 **Setting one up:**
 1. Turn on `enable_terminal`, restart the app, and type `/terminal` in a session.
 2. Run `hermes gateway setup`, and follow it. It writes the bot token and the settings to `.env`. When it offers to restart the gateway at the end, answer no: that doesn't work in this app, and the next step does it.
-3. Restart the app on its page in Home Assistant. The gateway reads `.env` only when it starts, and `hermes gateway restart` doesn't work in this app.
+3. Restart the app on its page in Home Assistant. The running gateway picks up some changes to `.env` by itself within about 30 seconds, but only a restart applies all of them and lets the app check its fixed settings. `hermes gateway restart` doesn't work in this app.
 
 **Who may talk to the bot.** A messenger user gets the same tools as you in the WebUI: the Home Assistant tools, the agent's terminal, your files and the browser. So allow only yourself and people you trust, by their numeric user ID, for example `TELEGRAM_ALLOWED_USERS=123456789`. Without such a list, the bot answers nobody.
 
@@ -112,11 +125,12 @@ None is set up. Hermes can talk to you through Telegram, Discord, Slack, Matrix,
 - **The warning `No env user allowlists configured…`** appears at every start without any messenger, too. Hermes counts the gateway's own Home Assistant connection as a messaging platform, and that connection has no user list. You can ignore it; once a messenger has its `*_ALLOWED_USERS` list, it goes away.
 
 **Not available in this version:**
-- Everything that needs an inbound connection: Telegram's webhook mode (Telegram works with polling instead), the generic webhook, the API server, Microsoft Graph, LINE, the WhatsApp Cloud API, WeCom's callback mode, BlueBubbles, incoming A2A (agent-to-agent) calls, and receiving SMS. The app has no port that their servers could reach, so they can't work here. The app keeps their listeners off, or on the app's own loopback address (127.0.0.1), even when `.env` or `config.yaml` asks for another address such as `0.0.0.0`.
-- Microsoft Teams, Feishu and DingTalk, because the libraries they need aren't in the image.
+- Everything that needs an inbound connection: Telegram's webhook mode (Telegram works with polling instead), the generic webhook, the API server, Microsoft Graph, LINE, the WhatsApp Cloud API, WeCom's callback mode, BlueBubbles, incoming A2A (agent-to-agent) calls, and SMS through Twilio, whose adapter needs its inbound webhook even to send. The app has no port that their servers could reach, so they can't work here. The app keeps these platforms off, even when `.env` or `config.yaml` turns them on, and keeps their listen addresses on its own loopback address (127.0.0.1). Listen addresses and switches it keeps fixed, such as `A2A_HOST` or `TELEGRAM_WEBHOOK_URL`, are set back at every start: the app turns such a line in `.env` into a comment and writes its own value after it.
+  - One exception while the app runs: Telegram's webhook settings that you write into `.env` then take effect within about 30 seconds, until the next restart sets them back. Its webhook server then listens on 127.0.0.1, unless `TELEGRAM_WEBHOOK_HOST` says otherwise. Please don't set them.
+- Microsoft Teams, because the libraries it needs aren't in the image.
+- DingTalk, Feishu/Lark, QQ Bot, WeCom, Weixin and Yuanbao. Hermes moved them into separate plugins, which aren't part of the app. `hermes plugins install <name>` (`dingtalk`, `feishu`, `qqbot`, `wecom`, `weixin` or `yuanbao`) downloads one; see [Your own plugins](#your-own-plugins). Not tested in this app.
 
 **Partly available:**
-- **SMS (Twilio)** can send messages, for example a task's result, but can't receive any, because Twilio's webhook can't reach the app. Sending hasn't been tested in this app.
 - **Email** works by polling: Hermes fetches new mail over IMAP and replies over SMTP, so no inbound port is needed. It needs the four `EMAIL_*` settings that `hermes gateway setup` asks for. Not tested end to end in this app.
 
 **A messenger that can't connect doesn't stop the others.** With a wrong token, or WhatsApp turned on but not paired, the gateway logs an error and keeps running for the other messengers and for scheduled tasks.
@@ -155,6 +169,8 @@ So these are off:
 - The WebUI's update check and its update, extension, restart, stop and gateway controls. The gateway still runs; the app starts and stops it. To restart or stop, use the app's page in Home Assistant. The **Stop server** button in the WebUI's settings still says that the server stopped, but it keeps running, so just reload the page.
 - Hermes' automatic installs and update checks. The app enforces these settings, and `hermes config set` answers that they're managed.
 
+**Updating to 0.2.0.** Create a full backup first: 0.2.0 moves Hermes' database to a newer format, and the only way back to 0.1.x is to restore that backup. Home Assistant doesn't install 0.2.0 by itself, so start the update on the app's page. At the first start afterwards, the log shows one error about `no such table: resumable_subagents`. It's harmless and doesn't come back.
+
 ## Your own plugins
 
 You can install plugins with `hermes plugins install <name>` in the terminal. They're your data, in `plugins/` in the app's folder. Before you do:
@@ -177,12 +193,13 @@ This app is an independent project. Anthropic didn't build it and doesn't endors
 
 - **One process per request.** Every request starts one `claude` process, which costs latency and CPU on small devices. On a fast desktop processor, without a login, that process took about 0.2 s until it sent its request and peaked at about 200 MB of RAM. A Raspberry Pi takes longer; that hasn't been measured.
 - **A fixed caller name.** The plugin always sets `CLAUDE_CODE_ENTRYPOINT=hermes-agent` and `CLAUDE_CODE_DISABLE_ARTIFACT=1`. Its README says that subscriptions meter the 5-hour window by that name, and that the CLI's default name in this mode draws it about twice as fast per token. Anthropic hasn't documented that weighting, and hasn't endorsed the relabelling.
-- **A local relay.** For each request, the plugin points `ANTHROPIC_BASE_URL` at a relay on this device, on a random port. The relay forwards only the first Messages request, plus one retry after an expired login (HTTP 401), and rejects further ones locally. It also adjusts the request: it moves a date line, restores tool-result frames and asks for eager tool streaming. The CLI's authorization header passes through it in memory; the README says it's never logged or stored. No external service is involved.
-- **Telemetry.** The plugin's setting `claude_code_telemetry` stays at its default, on, so the CLI sends its usage telemetry and fetches feature flags. With it off, the CLI skips the plan-limit fetch and the model list can get shorter.
+- **A local relay.** For each request, the plugin points `ANTHROPIC_BASE_URL` at a relay on this device, on a random port. The relay forwards only the first Messages request, plus one retry after an expired login (HTTP 401), and rejects further ones locally. It also adjusts the request: it moves a date line, restores tool-result frames and asks for eager tool streaming. The CLI's authorization header passes through it in memory; the README says it's never logged or stored. No external service is involved while the settings below stay empty.
+- **Organization gateway settings.** The plugin's setting `upstream_url` sends your Claude login's bearer token to another host, for example a company gateway; `upstream_proxy` and `upstream_ca_file` go with it. They're empty by default, and this app doesn't support or test them.
+- **No telemetry.** The plugin's setting `claude_code_telemetry` stays at its default, off, so the CLI sends no usage telemetry and no error reports for these requests.
 
 The caller name and the relay have no setting.
 
-**Scheduled tasks and messengers may not work with it.** An issue reported that the plugin fails on the gateway surface ([hermes-official-plugins#47](https://github.com/NousResearch/hermes-official-plugins/issues/47)). It was closed as not reproducible, without a code change. Scheduled agent tasks and messenger chats run in the gateway, so with this provider they may still fail, while chats in the WebUI work. This hasn't been tested in this app.
+**Scheduled tasks work with it; messengers haven't been tested.** Scheduled agent tasks run in the gateway. On a Raspberry Pi 5, 120 of 120 scheduled tasks with this provider succeeded over 24 hours, on app 0.1.1 and again on 0.2.0. An earlier issue reported that the plugin fails there ([hermes-official-plugins#47](https://github.com/NousResearch/hermes-official-plugins/issues/47)); it was closed without a code change. Messenger chats also run in the gateway, but they haven't been tried with this provider.
 
 **This may carry a risk for your account.** Anthropic's Consumer Terms restrict automated access unless Anthropic permits it, and whether this plugin's way of running the CLI fits those terms isn't settled. In [`anthropics/claude-code#97074`](https://github.com/anthropics/claude-code/issues/97074) Anthropic hasn't commented, and a user warns that relabelling could count as getting around usage limits.
 
@@ -193,7 +210,7 @@ The caller name and the relay have no setting.
 3. Open the app again. In a session, type `/terminal`, and run `claude auth login`.
 4. Open the URL it shows in your browser, and sign in.
 5. Paste the code back into the terminal.
-6. Run `hermes model`, and pick **Claude Subscription DirectSDK (Experimental)** near the end of the list, not **Anthropic**. The model list then starts on Sonnet, the recommended default, so Enter is enough, and Enter also keeps the reasoning level it asks about next. You can also do this in the WebUI, under **Settings > Preferences**: choose a model from that provider's group, then press **Save**. Until you save, nothing is configured, even though Sonnet already shows as selected there, and a chat answers `No LLM provider configured`.
+6. Run `hermes model`, and pick **Claude Subscription DirectSDK, experimental** near the end of the list, not **Anthropic**. The model list then starts on Sonnet, the recommended default, so Enter is enough, and Enter also keeps the reasoning level it asks about next. You can also do this in the WebUI, under **Settings > Preferences**: choose a model from the group **Claude Code (subscription)**, which is the same provider, then press **Save**. Until you save, nothing is configured, even though Sonnet already shows as selected there, and a chat answers `No LLM provider configured`.
 7. Start a new chat with the **+** button (**New conversation**) before you send a message. The chat in which you opened the terminal was created before any provider existed, so the WebUI gave it its built-in default model `openai/gpt-5.4-mini`. That chat keeps this model after step 6, whether you used `hermes model` or the settings, and sends it to Anthropic, which fails (see [Claude troubleshooting](#claude-troubleshooting)). Other chats from before step 6 behave the same. To keep using such a chat, pick the Claude model in its model picker instead.
 
 At every start, the app's log says `Claude CLI logged in: yes` or `no`. That comes from the exit code of `claude auth status`, which only looks at the local login. The app logs no account details.
@@ -203,6 +220,7 @@ At every start, the app's log says `Claude CLI logged in: yes` or `no`. That com
 - **Limits:** your usage is shared with claude.ai, in 5-hour and weekly windows.
 - **Usage credits:** on Pro, Fable and Opus with 1M context draw usage credits. All Fable and Opus entries in this provider's list use the 1M context, and the CLI doesn't ask first in this mode. So on Pro, stay on Sonnet or Haiku.
 - **We recommend that you turn off extra usage in your Claude account**, so that a request can't cost more than your plan.
+- **Several requests at once:** the plugin runs at most four `claude` processes at the same time (`max_concurrent`), for example when the agent starts helpers. Its notes give about 250 MB each, so on a small device that can add up to about 1 GB (not measured here).
 - **Fallback:** the app configures no fallback provider. If a Claude request fails, you see the error, and no other provider is called. If you add `fallback_model` to `config.yaml` yourself, Hermes moves to that provider when Claude fails, for example at a plan limit, and that provider bills you.
 
 ### Terms of service
@@ -227,9 +245,9 @@ The app's own code never asks for, reads or stores your credentials. Only the CL
 
 ### Claude troubleshooting
 
-**HTTP 400, "Third-party apps now draw from extra usage, not plan limits".** Users of Team and Enterprise plans have reported this with the plugin's fixed caller name ([plugin issue #296](https://github.com/NousResearch/hermes-official-plugins/issues/296)). It has no setting in this version. A Pro plan worked in our tests, most recently on 2026-11-20 with plugin 0.3.5 and Claude Code 2.1.325, the versions in this app. This can change on Anthropic's side at any time.
+**HTTP 400, "Third-party apps now draw from extra usage, not plan limits".** Users of Team and Enterprise plans have reported this with the plugin's fixed caller name, and two Pro users a similar refusal, "You're out of extra usage", with plugin 0.4.0 and 0.5.0 ([plugin issue #296](https://github.com/NousResearch/hermes-official-plugins/issues/296)). It has no setting in this version. A Pro plan worked in our tests, most recently from 2026-12-13 to 2026-12-14 with plugin 0.5.2 and Claude Code 2.1.332, the versions in this app. This can change on Anthropic's side at any time.
 
-**HTTP 401, "Claude Code is installed but has no usable login".** You aren't logged in, or the login has expired or been revoked. Run `claude auth login` in the terminal, even if the log says `yes`. That message also suggests `CLAUDE_CODE_OAUTH_TOKEN`, `claude setup-token` and the `claude_config_dir` setting. This app doesn't support them: `env_vars` refuses that name, and the login always lives in `/data/claude`.
+**HTTP 401, "Claude Code is installed but has no usable login".** You aren't logged in, or the login has expired or been revoked. Run `claude auth login` in the terminal, even if the log says `yes`. That message also suggests `CLAUDE_CODE_OAUTH_TOKEN`, `claude setup-token` and the `claude_config_dir` setting. This app doesn't support them: `env_vars` refuses that name, and the login always lives in `/data/claude`. The same goes for the plugin's pooled logins (`hermes auth add`, since plugin 0.5.0): this app supports one login, made with `claude auth login`. A pooled `claude setup-token` token would be stored in Hermes' own files in the app's folder, so on the file shares and in backups, and the plugin would use it instead of the login in `/data/claude`.
 
 **`Model not found: HTTP 404`, with `model: openai/gpt-5.4-mini` and `HERMES_MODEL_ADMISSION_CONSUMED` in the message.** The chat was created before you set up the provider, so it still has the WebUI's built-in default model, and the plugin asks Anthropic for that OpenAI model. Start a new chat, or pick the Claude model in that chat's model picker. `HERMES_MODEL_ADMISSION_CONSUMED` only means that the plugin's relay refused the CLI's own retries after the first 404, as described under [What it does](#what-it-does). It isn't a separate fault.
 
@@ -249,7 +267,7 @@ The app's own code never asks for, reads or stores your credentials. Only the CL
 
 **The app doesn't start.** Open the app's **Log** tab. A line with `[hermes-init] ERROR` says what's wrong, usually a reserved name in `env_vars`.
 
-**A warning says `.env sets the reserved name ...`.** Remove that line from `.env`. See [Options](#options).
+**A warning says `.env sets the reserved name ...`.** Remove that line from `.env`. If the warning adds that the line is now a comment, the app has already put its own value back, and you can delete both lines. See [Options](#options).
 
 **A warning says `.env sets ..., which lets anyone who finds your messenger bot use it`.** Replace that setting with a list of user IDs. See [Messengers](#messengers).
 
@@ -264,6 +282,8 @@ The app's own code never asks for, reads or stores your credentials. Only the CL
 **A custom endpoint answers 401.** The wizard stores a custom endpoint's key as `OPENAI_API_KEY`, which Hermes doesn't send to other hosts. Add the endpoint with its key to `custom_providers` in `config.yaml` instead, and select it in the WebUI's settings.
 
 **`/terminal` stays empty.** Your browser couldn't load the terminal display from `cdn.jsdelivr.net`. See [Terminal](#terminal).
+
+**Every `hermes` command in the terminal shows `install out of sync (pnpm: not installed or outdated)`.** The agent's official image prints this. Nothing is wrong, and the app installs nothing while it runs, so you can ignore it.
 
 **Something hangs for 30 seconds right after you close the terminal, then fails.** This is a rare timing problem in the WebUI when a program was still running in the terminal. Repeat the action or reload the page. To avoid it, end the program before you close the terminal.
 

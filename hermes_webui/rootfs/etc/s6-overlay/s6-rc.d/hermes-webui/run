@@ -8,7 +8,7 @@ set -e
 # shellcheck disable=SC1091
 source /run/hermes-app/ha-access.env
 # SUPERVISOR_TOKEN stays, so scripts the agent runs from a chat can call http://supervisor/core/api like
-# cron scripts in the gateway (decision 12 in docs/architecture.md). The old name of the same token goes.
+# cron scripts in the gateway. The old name of the same token goes.
 unset HASSIO_TOKEN
 export HERMES_WEBUI_HOST=127.0.0.1 HERMES_WEBUI_PORT=8787
 export HERMES_WEBUI_AGENT_DIR=/opt/hermes HERMES_WEBUI_FOREGROUND=1 HERMES_WEBUI_DISABLE_LOCAL_VENV=1

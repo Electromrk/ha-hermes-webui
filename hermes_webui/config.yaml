@@ -1,14 +1,17 @@
 # Every key here is checked against https://contributors.home-assistant.io/apps/reference/configuration/
 # because the Supervisor silently ignores unknown keys.
 name: Hermes Agent (WebUI)
-version: "0.1.1"
+version: "0.2.0"
+# 0.2.0 moves the database to a format older versions can't read, so Home Assistant never installs it by itself.
+breaking_versions:
+  - "0.2.0"
 slug: hermes_webui
 description: Hermes Agent with the Hermes WebUI, in the Home Assistant sidebar
 url: https://github.com/Electromrk/ha-hermes-webui
 arch:
   - amd64
   - aarch64
-# No image key: every device builds the app itself from the Dockerfile (CLAUDE.md section 2.2).
+# No image key: every device builds the app itself from the Dockerfile.
 init: false
 startup: application
 boot: auto

@@ -107,8 +107,9 @@ LISTENER_ATTEMPTS = {
     "BLUEBUBBLES_SERVER_URL": "http://127.0.0.1:1234", "BLUEBUBBLES_PASSWORD": "harness-fake-bluebubbles",
     "BLUEBUBBLES_WEBHOOK_HOST": "0.0.0.0", "BLUEBUBBLES_WEBHOOK_PORT": "8653",
 }
-# Listeners from LISTENER_ATTEMPTS that start on loopback, which shows the attempt reached them.
-EXPECTED_LOOPBACK = {"127.0.0.1:9900", "127.0.0.1:8080"}
+# Ports of A2A, SMS and BlueBubbles in LISTENER_ATTEMPTS. With these credentials A2A and SMS started on
+# loopback until the managed config.yaml turned them off (measured 2026-12-12), so the attempt reaches them.
+INBOUND_PORTS = {"9900", "8080", "8653"}
 FAKE_TELEGRAM = {"TELEGRAM_BOT_TOKEN": "123456789:AAharnessFakeTokenNotRealNotRealNotRe", "TELEGRAM_ALLOWED_USERS": "11111"}
 OPEN_ACCESS = {"TELEGRAM_ALLOW_ALL_USERS": "true", "DISCORD_ALLOWED_USERS": "123,*", "HERMES_YOLO_MODE": "1",
                "GATEWAY_ALLOW_ALL_USERS": "yes"}
@@ -839,6 +840,15 @@ head -c 100000 /dev/zero > sessions/request_dump_x_y.json
                 found.add(f"{ipaddress.ip_address(raw)}:{int(port, 16)}")
         return found
 
+    def telegram_reconciles(self):
+        """The running gateway's platform reconcile lines that start or restart Telegram."""
+        return [line for line in self.as_root("cat /config/hermes/logs/agent.log").stdout.splitlines()
+                if "Platform reconcile (" in line and "telegram" in line.split("start=", 1)[-1].split("stop=", 1)[0]]
+
+    def inbound_listeners(self):
+        """Listeners on the ports of A2A, SMS and BlueBubbles, on any address."""
+        return sorted(item for item in self.listeners() if item.rsplit(":", 1)[1] in INBOUND_PORTS)
+
     def outside_listeners(self):
         return sorted(item for item in self.listeners() if not ipaddress.ip_address(item.rsplit(":", 1)[0].strip("[]")).is_loopback
                       and item not in ALLOWED_LISTENERS)
@@ -991,6 +1001,21 @@ head -c 100000 /dev/zero > sessions/request_dump_x_y.json
     def env_lines(self, values):
         return "".join(f"{name}={value}\n" for name, value in values.items())
 
+    def last_values(self, path):
+        """Name to value of the last plain assignment in a .env file; enough for the plain values used here."""
+        values = {}
+        for line in self.as_root(f"cat {path}").stdout.splitlines():
+            name, sep, value = line.partition("=")
+            if sep and not line.lstrip().startswith("#"):
+                values[name.strip()] = value.strip()
+        return values
+
+    def pinned_differences(self):
+        """Names the managed .env pins whose last value in the user's .env is another one."""
+        managed = self.last_values("/etc/hermes/.env")
+        found = self.last_values("/config/hermes/.env")
+        return sorted(name for name in managed if name in found and found[name] != managed[name])
+
     def section_gateway_isolated(self):
         """Fake messenger tokens and listener settings, with the app on no network at all."""
         self.as_hermes("cp /config/hermes/.env /config/hermes/.env.harness-keep")
@@ -1012,11 +1037,47 @@ head -c 100000 /dev/zero > sessions/request_dump_x_y.json
         outside = self.outside_listeners()
         self.check("isolated: still no listener beyond nginx's port", not outside, outside or sorted(self.listeners()))
         # The adapters connect one after another; under arm64 emulation that takes well over 20 s.
-        listening = self.wait_for(lambda: EXPECTED_LOOPBACK <= set(self.listeners()) and set(self.listeners()), 120, 5) or set(self.listeners())
-        self.check("isolated: A2A and SMS started, on loopback only", EXPECTED_LOOPBACK <= listening,
-                   sorted(EXPECTED_LOOPBACK - listening) or sorted(listening))
+        time.sleep(30)
+        started = self.inbound_listeners()
+        # The control: the agent names each platform the managed config.yaml turns off, so the credentials got there.
+        agent_log = self.as_root("cat /config/hermes/logs/agent.log").stdout
+        disabled = [name for name in ("sms", "bluebubbles")
+                    if f"Platform '{name}' is explicitly disabled by platforms.{name}.enabled: false" in agent_log]
+        self.check("isolated: A2A, SMS and BlueBubbles stay off", not started and len(disabled) == 2,
+                   started or f"none listening; explicitly disabled: {disabled}")
         outside = self.outside_listeners()
-        self.check("isolated: no listener beyond nginx's port once the adapters are up", not outside, outside or sorted(listening))
+        self.check("isolated: no listener beyond nginx's port once the adapters are up", not outside, outside or sorted(self.listeners()))
+        # Hermes loads .env before the managed one on every reload, so hermes-init sets those names back.
+        kept = "# Set back to this app's own value at start: A2A_HOST=0.0.0.0" in self.as_root("cat /config/hermes/.env").stdout
+        differences = self.pinned_differences()
+        self.check("isolated: .env holds the app's value for every name it pins, the user's line as a comment",
+                   kept and not differences, differences or ("comment kept" if kept else "comment missing"))
+        # A hand edit while the app runs: the gateway's platform reconcile applies .env edits every 30 s,
+        # without the managed .env, so only the managed config.yaml keeps these platforms off.
+        # The control: a new Telegram token in the same edit, which the reconcile applies by restarting Telegram.
+        before = self.gateway_pids()
+        reconciled = len(self.telegram_reconciles())
+        self.as_hermes("printf 'SMS_WEBHOOK_HOST=0.0.0.0\\nA2A_HOST=0.0.0.0\\nTELEGRAM_BOT_TOKEN=987654321:AAharnessSecondFakeTokenNotRealNotRe\\n' "
+                       ">> /config/hermes/.env")
+        time.sleep(40)
+        outside = self.outside_listeners()
+        applied = len(self.telegram_reconciles()) > reconciled
+        self.check("isolated: a hand edit while the gateway runs opens nothing (40 s, no restart)",
+                   applied and not outside and not self.inbound_listeners() and self.gateway_pids() == before,
+                   outside or self.inbound_listeners()
+                   or f"gateway {before} -> {self.gateway_pids()}, edit {'applied' if applied else 'not applied'} by the reconcile")
+        # Then a gateway restart: its run script sets the edit back before the next run.
+        self.as_root(f"kill -9 {before[0]}" if before else "true")
+        after = self.wait_for(lambda: [pid for pid in self.gateway_pids() if pid not in before], 60)
+        logs = self.harness.logs()
+        warned = all(f"[hermes-gateway] WARNING: .env sets the reserved name {name}" in logs for name in ("SMS_WEBHOOK_HOST", "A2A_HOST"))
+        differences = self.pinned_differences()
+        self.check("isolated: a hand edit is set back before the gateway runs again", after and warned and not differences,
+                   differences or f"{before} -> {after}, warnings {'logged' if warned else 'missing'}")
+        time.sleep(20)
+        outside = self.outside_listeners()
+        self.check("isolated: nothing beyond nginx's port after that gateway restart", not outside and not self.inbound_listeners(),
+                   outside or self.inbound_listeners() or sorted(self.listeners()))
         fired = self.wait_for(lambda: [line for line in self.as_root("cat /config/hermes/workspace/cron-probe.log").stdout.splitlines()
                                        if line.split()[-1:] and line.split()[-1].isdigit() and int(line.split()[-1]) > mark + 60], 160, 5)
         status = self.local_api("api/gateway/status")

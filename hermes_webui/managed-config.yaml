@@ -21,8 +21,10 @@ gateway:
   # pairing code. Pairing still works through hermes pairing in the terminal.
   unauthorized_dm_behavior: ignore
 # The app has no port for inbound listeners, so these platforms could never be reached and some of them
-# bind every interface. Off here, the credentials in .env don't start them. When config.yaml is broken,
-# Hermes skips this file, so /etc/hermes/.env keeps the same listeners off or on loopback as well.
+# bind every interface. Off here, the credentials in .env don't start them. This is also the only layer
+# that holds while the gateway runs: its platform reconcile copies .env edits into the environment every
+# 30 s without /etc/hermes/.env. When config.yaml is broken, Hermes skips this file, so /etc/hermes/.env
+# keeps the same listeners off or on loopback at every start as well.
 platforms:
   webhook:
     enabled: false
@@ -37,6 +39,14 @@ platforms:
   wecom_callback:
     enabled: false
   teams:
+    enabled: false
+  # Incoming A2A calls; the a2a_* client tools for calling other agents stay available.
+  a2a:
+    enabled: false
+  bluebubbles:
+    enabled: false
+  # Twilio's adapter refuses to start without a public webhook URL, and receiving can't reach the app.
+  sms:
     enabled: false
   raft:
     # Loopback by default, and only config.yaml can change that, so it is pinned here.

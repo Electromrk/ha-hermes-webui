@@ -9,7 +9,12 @@ Called by hermes-init.sh, as root, before any service starts. Standard library o
   env_sync.py apply --options /data/options.json --env /config/hermes/.env \
                     --marker /data/env_vars_names.json [--owner hermes]
       Upserts the option's entries in place, removes names that left the option, keeps everything
-      else, and warns about reserved names edited in by hand.
+      else, sets names the image's managed .env pins back to its values, and warns about reserved names
+      edited in by hand.
+
+  env_sync.py pin --env /config/hermes/.env
+      Only sets the names the managed .env pins back to its values, under the agent's own .env lock.
+      The gateway's run script calls it as the hermes user before each gateway start.
 
   env_sync.py claude-check --state on|off --home /config/hermes
       Warns about what stands in the way of the claude_subscription option. Changes nothing.
@@ -17,6 +22,7 @@ Called by hermes-init.sh, as root, before any service starts. Standard library o
 Output lines start with ERROR: or WARNING:. Values never appear in the output, only names.
 """
 import argparse
+import fcntl
 import json
 import os
 import pwd
@@ -24,17 +30,22 @@ import re
 import stat
 import sys
 import tempfile
+import time
 
 NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
-# A .env assignment: the agent's parser accepts an "export " prefix and spaces before "=".
-KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+# A .env assignment: the agent's parser (python-dotenv) accepts an "export " prefix, a name in single
+# quotes and spaces before "=".
+KEY_RE = re.compile(r"^\s*(?:export\s+)?'?([A-Za-z_][A-Za-z0-9_]*)'?\s*=")
+# A line as python-dotenv reads it: it ends only at \r\n, \r or \n. str.splitlines() also breaks at form
+# feeds, \x1c to \x1e, \x85 and \u2028/\u2029, which the parser takes for whitespace before "=".
+LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")
 # Values of these characters need no quoting in any parser that reads this file.
 UNQUOTED_RE = re.compile(r"^[A-Za-z0-9_./:@%+=,-]*$")
 
 # Names this app sets itself. Hermes loads .env with override, so one of these in .env would beat
-# the service environment. CLAUDE.md section 2.6 is the source of this list; the entries after it
-# in each group are further names found in the base image and the agent that would break the same
-# way: they move HERMES_HOME, the config or the code paths.
+# the service environment. The first entries in each group are the names the app sets; the ones
+# after them are further names found in the base image and the agent that would break the same way:
+# they move HERMES_HOME, the config or the code paths.
 RESERVED_NAMES = frozenset(
     {
         "HASS_TOKEN",
@@ -66,7 +77,7 @@ RESERVED_NAMES = frozenset(
         "HERMES_WEB_DIST",
         "HERMES_IGNORE_USER_CONFIG",
         "HERMES_REAL_HOME",
-        # The gateway's run script sets these (docs/architecture.md, section 15).
+        # The gateway's run script sets these.
         "HERMES_S6_SUPERVISED_CHILD",
         "HERMES_SUPERVISED_CHILD",
         "HERMES_ALLOW_ROOT_GATEWAY",
@@ -114,7 +125,13 @@ LISTENER_NAMES = frozenset(
 LISTENER_PREFIXES = ("API_SERVER_", "MSGRAPH_WEBHOOK_")
 
 # The managed .env of the image. Hermes loads it last, so its names beat .env, not the other way round.
+# But it loads .env first on every reload, so for that moment a name in both holds the user's value, and a
+# gateway adapter that reads its host then binds it. So .env gets the managed values too (pin()).
 MANAGED_ENV = "/etc/hermes/.env"
+# Starts the comment that keeps a line of the user's that pin() replaced, so nothing they wrote is lost.
+PINNED_NOTE = "# Set back to this app's own value at start: "
+# How long pin waits for the agent's own .env lock, which its writers hold for a read-modify-write.
+LOCK_SECONDS = 15
 
 # Settings that let anyone who finds the bot use it, with the Home Assistant tools and the terminal, and
 # the one that turns the approval prompts off. Allowed, because a user may want them, but named at every
@@ -123,7 +140,7 @@ OPEN_ACCESS_SWITCH_RE = re.compile(r"^(?:[A-Z0-9_]+_ALLOW_ALL_USERS|HERMES_YOLO_
 OPEN_ACCESS_LIST_RE = re.compile(r"^[A-Z0-9_]+_ALLOWED_USERS$")
 OPEN_ACCESS_CONFIG_RE = re.compile(r"^\s*allow_all_users:\s*[\"']?(?:true|yes|on|1)[\"']?\s*(?:#.*)?$", re.M | re.I)
 
-# The Claude provider (CLAUDE.md section 3). The plugin refuses to run while one of these is set.
+# The Claude provider. The plugin refuses to run while one of these is set.
 # This is the test its request path uses, so the warning appears exactly when the refusal would:
 # a key counts when it isn't empty, a switch when it isn't turned off. The plugin keeps ANTHROPIC_API_KEY,
 # ANTHROPIC_AUTH_TOKEN and ANTHROPIC_FOUNDRY_API_KEY away from the CLI instead, so those need no warning.
@@ -171,6 +188,11 @@ def validate(entries):
     return errors
 
 
+def lines(text):
+    """The lines of .env text with their endings, split where the agent's parser splits them."""
+    return LINE_RE.findall(text)
+
+
 def format_line(name, value):
     if UNQUOTED_RE.match(value):
         return f"{name}={value}\n"
@@ -185,7 +207,7 @@ def merge(text, wanted, previous):
     """
     out = []
     written = set()
-    for line in text.splitlines(keepends=True):
+    for line in lines(text):
         match = KEY_RE.match(line)
         key = match.group(1) if match else None
         if key in wanted:
@@ -207,7 +229,7 @@ def merge(text, wanted, previous):
 
 def reserved_in_env(text):
     names = []
-    for line in text.splitlines():
+    for line in lines(text):
         match = KEY_RE.match(line)
         if match and is_reserved(match.group(1)) and match.group(1) not in names:
             names.append(match.group(1))
@@ -231,7 +253,8 @@ def read_env(path):
         return raw.decode("utf-16", "replace")
     if raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
-    return raw.decode("utf-8", "surrogateescape")
+    # The agent strips NULs before it parses, which also makes UTF-16 without a BOM readable.
+    return raw.decode("utf-8", "surrogateescape").replace("\x00", "")
 
 
 def write_file(path, text, owner=None):
@@ -257,7 +280,7 @@ def write_file(path, text, owner=None):
 def env_values(text):
     """Name to value for every assignment, the last one winning. Enough to tell set from empty."""
     values = {}
-    for line in text.splitlines():
+    for line in lines(text):
         match = KEY_RE.match(line)
         if not match:
             continue
@@ -270,14 +293,42 @@ def env_values(text):
     return values
 
 
-def managed_env_names(path):
-    """Names the image's managed .env sets. An unreadable file gives none, so every warning stays generic."""
+def managed_env_values(path):
+    """Name to value for what the image's managed .env sets. An unreadable file gives none, so nothing is
+    pinned and every warning stays generic."""
     try:
         with open(path, encoding="utf-8") as handle:
-            text = handle.read()
+            return env_values(handle.read())
     except OSError:
-        return set()
-    return {match.group(1) for match in map(KEY_RE.match, text.splitlines()) if match}
+        return {}
+
+
+def pin(text, pinned):
+    """Returns .env text in which every assignment of a `pinned` name is the app's own line, and the names
+    that changed. A line in any other form or with any other value becomes a comment followed by that line.
+    A line already in the app's form stays as it is, so a second run changes nothing. Like merge(), it reads
+    line by line: a line inside another key's multi-line quoted value counts as a line of its own."""
+    out = []
+    changed = []
+    for line in lines(text):
+        match = KEY_RE.match(line)
+        key = match.group(1) if match else None
+        body = line.rstrip("\r\n")
+        if key in pinned and body != format_line(key, pinned[key]).rstrip("\n"):
+            newline = line[len(body):] or "\n"
+            out.append(PINNED_NOTE + body + newline)
+            out.append(format_line(key, pinned[key]).rstrip("\n") + newline)
+            if key not in changed:
+                changed.append(key)
+            continue
+        out.append(line)
+    return "".join(out), changed
+
+
+def report_pinned(names):
+    for name in names:
+        emit("WARNING", f".env sets the reserved name {name}, which this app keeps at its own value. The line is "
+                        "now a comment, with the app's value after it.")
 
 
 def open_access_names(env_text):
@@ -355,9 +406,11 @@ def cmd_apply(args):
     text = read_env(args.env)
     if text is None:
         # A symlink here could point root at any file, so nothing follows it. The file shares can fix it.
-        emit("WARNING", ".env is not a regular file. env_vars are not applied until it is.")
+        emit("WARNING", ".env is not a regular file. env_vars are not applied, and names this app keeps at its "
+                        "own value are not set back, until it is.")
         return 0
-    merged = merge(text, wanted, read_marker(args.marker))
+    pinned = managed_env_values(args.managed_env)
+    merged, reset = pin(merge(text, wanted, read_marker(args.marker)), pinned)
     if merged != text or stat.S_IMODE(os.lstat(args.env).st_mode) != 0o600:
         write_file(args.env, merged, owner)
     try:
@@ -365,12 +418,12 @@ def cmd_apply(args):
     except OSError:
         emit("WARNING", "The env_vars marker can't be saved. Names removed from the option stay in .env.")
 
-    managed = managed_env_names(args.managed_env)
+    report_pinned(reset)
     for name in reserved_in_env(merged):
-        if name in managed:
-            emit("WARNING", f".env sets the reserved name {name}, which has no effect: this app's own value wins. "
-                            "Remove it from .env.")
-        elif name in LISTENER_NAMES or name.startswith(LISTENER_PREFIXES):
+        if name in pinned:
+            # Now the app's own line, which changes nothing.
+            continue
+        if name in LISTENER_NAMES or name.startswith(LISTENER_PREFIXES):
             emit("WARNING", f".env sets the reserved name {name}, which has no effect: this app keeps that "
                             "listener off. Remove it from .env.")
         else:
@@ -387,6 +440,40 @@ def cmd_apply(args):
         emit("WARNING", "config.yaml sets allow_all_users, which lets anyone who finds your messenger bot use it, "
                         "including the Home Assistant tools and the terminal. Use an allowlist of user IDs instead.")
     return 0
+
+
+def cmd_pin(args):
+    pinned = managed_env_values(args.managed_env)
+    if not pinned:
+        return 0
+    directory = os.path.dirname(os.path.abspath(args.env))
+    descriptor = os.open(os.path.join(directory, os.path.basename(args.env) + ".lock"),
+                         os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        deadline = time.monotonic() + LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    emit("WARNING", "Another program kept .env locked, so names this app keeps at its own value "
+                                    "are not checked before this gateway start.")
+                    return 0
+                time.sleep(0.05)
+        # hermes-init has warned about a link or a folder already. The webui's own .env writer and the
+        # agent's load-time sanitizer don't take this lock, so a write of theirs in the same moment can still
+        # be lost; pin writes only when a line needs setting back.
+        text = read_env(args.env)
+        if text is None:
+            return 0
+        pinned_text, reset = pin(text, pinned)
+        if reset:
+            write_file(args.env, pinned_text)
+        report_pinned(reset)
+        return 0
+    finally:
+        os.close(descriptor)
 
 
 def cmd_claude_check(args):
@@ -419,6 +506,10 @@ def main(argv=None):
     apply_.add_argument("--owner")
     apply_.add_argument("--managed-env", default=MANAGED_ENV)
     apply_.set_defaults(handler=cmd_apply)
+    pin_ = commands.add_parser("pin")
+    pin_.add_argument("--env", required=True)
+    pin_.add_argument("--managed-env", default=MANAGED_ENV)
+    pin_.set_defaults(handler=cmd_pin)
     claude = commands.add_parser("claude-check")
     claude.add_argument("--state", required=True, choices=("on", "off"))
     claude.add_argument("--home", required=True)

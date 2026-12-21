@@ -36,7 +36,7 @@ class StartCommand(unittest.TestCase):
 
     def test_tokens_and_trusted_header(self):
         self.assertIn("source /run/hermes-app/ha-access.env", RUN)
-        # SUPERVISOR_TOKEN stays for scripts the agent runs (decision 12 in docs/architecture.md).
+        # SUPERVISOR_TOKEN stays for scripts the agent runs.
         self.assertIn("\nunset HASSIO_TOKEN\n", RUN)
         self.assertNotIn("unset SUPERVISOR_TOKEN", RUN)
         self.assertIn("HERMES_WEBUI_TRUSTED_AUTH_HEADER=X-Remote-User-Id", RUN)

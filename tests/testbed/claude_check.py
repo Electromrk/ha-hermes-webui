@@ -106,7 +106,7 @@ def section_terminal(client):
     check("terminal: logged out, exit 1", '"loggedIn":false' in flat and "rc=1" in output)
     _code, output = terminal.run("env | grep -cE 'ANTHROPIC_|OAUTH|SUPERVISOR_|HASS'; claude auth login; true", wait=4)
     check("terminal: no credentials in the shell", re.search(r"^0$", output, re.M) is not None)
-    check("terminal: the login is Anthropic's own flow", "claude.com/cai/oauth/authorize" in output and "Paste code" in output, "URL not shown here")
+    check("terminal: the login is Anthropic's own flow", re.search(r"https://claude\.(?:com/cai|ai)/oauth/authorize\?", output) is not None and "Paste code" in output, "URL not shown here")
     client.request("POST", "api/terminal/input", {"session_id": terminal.session_id, "data": "\x03"})
     terminal.close()
 

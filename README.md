@@ -17,10 +17,10 @@ To set it up:
    5. Run `claude auth status` to check it. It should show `"loggedIn": true`.
 
    The code and the URL belong to your account, so please don't share them. The app never sees your password.
-5. Run `hermes model`, and pick **Claude Subscription DirectSDK (Experimental)** near the end of the list, not **Anthropic**. Pressing Enter twice then keeps Sonnet and the suggested reasoning level.
+5. Run `hermes model`, and pick **Claude Subscription DirectSDK, experimental** near the end of the list, not **Anthropic**. Pressing Enter twice then keeps Sonnet and the suggested reasoning level.
 6. Start a new chat with the **+** button before you send a message. The chat you opened the terminal in keeps the WebUI's default model `openai/gpt-5.4-mini` and fails with Claude; see [Claude troubleshooting](hermes_webui/DOCS.md#claude-troubleshooting).
 
-**Status:** 0.1.1, a fix release. Tested on a real Raspberry Pi 5 (4 GB, microSD card) and, for 0.1.0, on a Pi 5 (8 GB, SSD), each with a separate test installation; see the changelog. This is an independent project, not made or endorsed by Nous Research or Anthropic.
+**Status:** 0.2.0, with Hermes Agent v0.23.6. Tested on a real Raspberry Pi 5 (4 GB, SSD) with a separate test installation, including the update from 0.1.1 with existing data; see the changelog. Before you update from 0.1.x, read the changelog's notes: there is no way back without a backup. This is an independent project, not made or endorsed by Nous Research or Anthropic.
 
 ## Main features
 
@@ -38,11 +38,11 @@ To set it up:
 
 | Component | Version |
 |---|---|
-| Hermes Agent | `v0.22.7` (official image, pinned by digest) |
-| Hermes WebUI | `v0.52.544` |
-| `homeassistant` plugin | 2.0.1 (commit `6313fad`) |
-| `claude-subscription-directsdk` plugin | 0.3.5 (commit `6313fad`), used only when you turn it on |
-| Claude Code CLI | 2.1.325, used only when you turn it on |
+| Hermes Agent | `v0.23.6` (official image, pinned by digest) |
+| Hermes WebUI | `v0.52.786` |
+| `homeassistant` plugin | 2.0.5 (commit `a2cd37a`) |
+| `claude-subscription-directsdk` plugin | 0.5.2 (commit `53b5b5b`), used only when you turn it on |
+| Claude Code CLI | 2.1.332, used only when you turn it on |
 
 The agent and the WebUI are a pair, because the WebUI runs the agent inside its own process. They're always updated and tested together.
 

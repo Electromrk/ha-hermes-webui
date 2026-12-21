@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Migration test (CLAUDE.md section 6): the previous version's image creates data, then the new image
+"""Migration test: the previous version's image creates data, then the new image
 starts on the same /data and /config, as an app update in Home Assistant does. Needs Docker and both
 images; needs no internet. The keys used are fake.
 
@@ -10,6 +10,7 @@ measured, and any FAIL makes the exit code 1. --keep leaves the harness running 
 """
 import argparse
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -135,7 +136,15 @@ class Migration(Smoke):
         if not healthy:
             print(self.harness.logs()[-3000:])
             return
-        logs = self.harness.logs()
+        # Known, once, at the first start of 0.2.0 on data from 0.1.1: the webui looks for interrupted background
+        # tasks before the agent has added that table to state.db, says so, and tries again later.
+        # Only traceback-shaped lines may stand between the two, so another error logged in between still counts.
+        trace_line = (r"(?:Traceback \(most recent call last\):|During handling of the above exception, another exception "
+                      r"occurred:|The above exception was the direct cause of the following exception:|[ \t][^\n]*|"
+                      r"[\w.]+(?:Error|Exception)(?::[^\n]*)?|)\n")
+        logs = re.sub(r"[^\n]*Failed to restore pending async delegations; retrying sweep\n"
+                      rf"(?:{trace_line})*?"
+                      r"[^\n]*PermanentStoreError: no such table: resumable_subagents\n", "", self.harness.logs(), count=1)
         bad = [line for line in logs.splitlines() if any(word in line for word in ("Traceback", "ERROR", "CRITICAL"))]
         self.check("new: no errors in the start log", not bad, bad[:3] or "")
 
@@ -143,7 +152,7 @@ class Migration(Smoke):
         self.check("new: the setup wizard is not due again", status == 200 and onboarding.get("completed") is True,
                    (onboarding.get("system") or {}).get("setup_state"))
         versions = self.versions()
-        self.check("new: the new CLI and plugin run on the old data", versions != before["versions"] and any("0.3.5" in line for line in versions),
+        self.check("new: the new CLI and plugin run on the old data", versions != before["versions"] and any("0.5.2" in line for line in versions),
                    f"{before['versions'][:2]} -> {versions[:2]}")
 
         db = self.state_db()

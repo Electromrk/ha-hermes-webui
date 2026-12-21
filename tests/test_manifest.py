@@ -1,4 +1,4 @@
-"""The app manifest against CLAUDE.md section 2.6 and the Supervisor's configuration reference."""
+"""The app manifest against its reserved names and the Supervisor's configuration reference."""
 
 import importlib.util
 import os
@@ -153,7 +153,7 @@ class Options(unittest.TestCase):
 
 
 class DocsNameWhatTheyMust(unittest.TestCase):
-    """The points CLAUDE.md section 2 says the documentation has to make."""
+    """The points the documentation has to make."""
 
     PHRASES = {
         "the watchdog switch": "Watchdog",
@@ -175,7 +175,7 @@ class DocsNameWhatTheyMust(unittest.TestCase):
         "secrets in backups": "`addon.json`",
         "the settings button that can't stop": "**Stop server**",
         "saving the model in settings": "**Settings > Preferences**",
-        # The gateway, cron jobs and messengers (docs/architecture.md section 15).
+        # The gateway, cron jobs and messengers.
         "cron waits for the wizard": "Cron jobs and messengers start once the setup wizard has saved a provider.",
         "missed runs once": "**Missed runs are caught up once.**",
         "a backup interrupts a task": "**A backup interrupts a running task.**",
@@ -192,10 +192,13 @@ class DocsNameWhatTheyMust(unittest.TestCase):
         "the danger of allow-all": "lets anyone who finds your bot control your home",
         "pairing": "pairing codes",
         "webhook modes": "Telegram's webhook mode",
-        "missing platforms": "Microsoft Teams, Feishu and DingTalk, because the libraries",
-        "sms sends only": "**SMS (Twilio)** can send messages",
+        "missing platforms": "Microsoft Teams, because the libraries it needs",
+        "platforms that left the core": "`hermes plugins install <name>` (`dingtalk`, `feishu`, `qqbot`, `wecom`, `weixin` or `yuanbao`)",
+        "listener lines set back": "the app turns such a line in `.env` into a comment and writes its own value after it",
+        "sms is off": "SMS through Twilio, whose adapter needs its inbound webhook even to send",
         "email polls": "**Email** works by polling",
-        "listeners stay on loopback": "even when `.env` or `config.yaml` asks for another address such as `0.0.0.0`",
+        "listeners stay off": "The app keeps these platforms off, even when `.env` or `config.yaml` turns them on",
+        "the running gateway's exception": "Telegram's webhook settings that you write into `.env` then take effect",
         "no restart from the setup": "When it offers to restart the gateway at the end, answer no",
         "a broken config brings pairing codes back": "so in that state the bot can send pairing codes again",
         "the allowlist warning": "`No env user allowlists configured…`",

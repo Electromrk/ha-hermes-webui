@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# The automated part of the gates in CLAUDE.md section 6, in their order, on the current working tree.
+# The automated release checks, in their order, on the current working tree.
 # It first restores what a WSL restart removes (the arm64 emulation, the testbed, the model stub), so it
 # also works right after one. Every step runs even if an earlier one failed, so one run shows everything.
 #
@@ -9,14 +9,14 @@
 # The harness lane (smoke tests) and the testbed lane (real Supervisor) run in parallel, so it takes about
 # 25 minutes (estimated). Exit code 0 only if all steps pass.
 #
-# arm64 is checked on the real Pi 5 with tests/testbed/pi-gate.sh (user decision, 2026-11-11). Only when
+# arm64 is checked on a real Pi 5 with tests/testbed/pi-gate.sh. Only when
 # the test Pi isn't available, HERMES_GATE_ARM64_EMULATION=1 adds the emulated arm64 build and smoke test
 # to the harness lane, which adds over 35 minutes.
 # It uses the testbed, which must not be in use meanwhile, and leaves it in its fresh state: default
 # options, setup wizard due, no backup of its own left behind.
 #
-# Not covered, and still needed before a release: the qa-reviewer, the watchdog, restore, update and
-# migration tests of section 6.
+# Not covered, and still needed before a release: an independent review, the watchdog, restore, update
+# and migration tests.
 #
 # Results are in ${HERMES_GATE_LOGS:-~/.local/state/hermes-gate}/latest: summary.txt and one log per step.
 # They stay outside the repository, because the repository is mounted into the testbed, and they survive
@@ -96,7 +96,8 @@ modes_ignore_build_folder() {
   return "${rc}"
 }
 
-# The backup gate of CLAUDE.md section 2.2. Each backup holds image.tar, so this one doesn't stay.
+# The backup check: a fresh app's payload stays under 5 MB. Each backup holds image.tar, so this one
+# doesn't stay.
 backup_gate() {
   local output slug bytes
   output="$("${TESTBED}" backup "gate-$(date +%Y%m%d-%H%M%S)" 2>&1)" || {
